@@ -2139,15 +2139,20 @@ const CONTACT_SOURCES = {
   web_search: 'web search',
 };
 
+// A company's website as a link that opens in a new tab, or '' without one.
+function siteLink(website) {
+  const href = safeHref(website);
+  return href
+    ? '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' +
+        escHtml(website.replace(/^https?:\/\//i, '').replace(/\/$/, '')) + ' &#8599;</a>'
+    : '';
+}
+
 // What the draft is built on, so every claim can be checked against it.
 function renderDeskContext(ctx) {
   if (!ctx) return '';
   const row = (k, v) => v ? '<div class="k">' + k + '</div><div class="v">' + v + '</div>' : '';
-  const href = safeHref(ctx.website);
-  const site = href
-    ? '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' +
-        escHtml(ctx.website.replace(/^https?:\/\//i, '')) + ' &#8599;</a>'
-    : '';
+  const site = siteLink(ctx.website);
   const who = [ctx.contact, ctx.contact_title].filter(Boolean).map(escHtml).join(' &middot; ');
   const email = [ctx.email_status, ctx.score ? 'score ' + ctx.score : '']
     .filter(Boolean).map(escHtml).join(' &middot; ');
@@ -2333,7 +2338,8 @@ function renderDraft(it) {
         (why.role ? ' ' + escHtml(why.role) + '.' : '') + '</div></div>' +
       (held ? '<div class="banner wait">' + icon('alert') + '<div><b>Sellbird held this instead of sending it</b>' +
         '<p>' + escHtml(held) + '. Read it first: text from a website or an email can try to steer what Sellbird writes.</p></div></div>' : '') +
-      '<p class="draft-to">To ' + escHtml(it.to_email) + ' · sends ' + escHtml(formatDate(it.send_at)) + '</p>' +
+      '<p class="draft-to">To ' + escHtml(it.to_email) + ' · sends ' + escHtml(formatDate(it.send_at)) +
+        (siteLink(c.website) ? ' · ' + siteLink(c.website) : '') + '</p>' +
       draft + (added ? '<div class="desk-footer" title="Added when it sends">' + escHtml(added) + '</div>' : '') +
       '<div class="draft-acts">' + acts + '</div>' +
     '</div></div></div></div></div>';
