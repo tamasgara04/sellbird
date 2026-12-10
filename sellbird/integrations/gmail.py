@@ -14,6 +14,7 @@ Google Postmaster Tools. Sellbird's outbox pacing + kill switches handle the
 rest.
 """
 
+import asyncio
 import base64
 import codecs
 import json
@@ -59,6 +60,37 @@ _NOT_MAIL_CHARSETS = frozenset({"punycode", "idna", "utf_7", "unicode_escape", "
 MAX_DECODE_BYTES = 200_000
 # _request's answer for a 404 when the caller asked to know.
 _GONE = object()
+# Gmail's per-user rate limit (about 15,000 units a minute) can't be raised,
+# and a first 7-day read of a busy inbox can reach it. A read Gmail refuses
+# for speed waits and tries again, these many seconds apart, before failing.
+RATE_LIMIT_WAITS = (2, 5, 10, 20, 30)
+_sleep = asyncio.sleep    # tests replace it
+
+
+def _rate_limited(resp: httpx.Response) -> bool:
+    """Gmail said "too fast", not "not allowed": 429, or a 403 whose
+    reason is a rate or quota limit (a permissions 403 isn't retried)."""
+    if resp.status_code == 429:
+        return True
+    if resp.status_code != 403:
+        return False
+    try:
+        error = resp.json().get("error", {})
+        reasons = {e.get("reason") for e in error.get("errors", []) if isinstance(e, dict)}
+        message = str(error.get("message", ""))
+    except (ValueError, AttributeError):
+        return False
+    return bool(reasons & {"rateLimitExceeded", "userRateLimitExceeded"}) \
+        or message.startswith("Quota exceeded")
+
+
+def _retry_after(resp: httpx.Response, default: float) -> float:
+    """Gmail's Retry-After in seconds when it gives a sane one, else ``default``."""
+    try:
+        value = float(resp.headers.get("Retry-After", ""))
+    except ValueError:
+        return default
+    return value if 0 < value <= 60 else default
 
 class GmailError(RuntimeError):
     pass
@@ -204,9 +236,17 @@ class GmailProvider(MailProvider):
         headers = {"Authorization": f"Bearer {token}"}
         try:
             async with self._client() as client:
-                resp = await client.request(
-                    method, f"{API_BASE}{path}", headers=headers, **kwargs
-                )
+                # Only reads wait and retry: a send is never repeated here.
+                waits = () if sending else RATE_LIMIT_WAITS
+                for attempt in range(len(waits) + 1):
+                    resp = await client.request(
+                        method, f"{API_BASE}{path}", headers=headers, **kwargs
+                    )
+                    if attempt == len(waits) or not _rate_limited(resp):
+                        break
+                    wait = _retry_after(resp, waits[attempt])
+                    logger.info(f"Gmail: rate limit reached; waiting {wait:g}s and trying again.")
+                    await _sleep(wait)
         except httpx.HTTPError as e:
             logger.error(f"Gmail request failed ({path}): {e}")
             if sending:
