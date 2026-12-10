@@ -238,3 +238,53 @@ async def test_instantly_campaigns_stop_for_the_whole_company():
     client._request = fake_request
     await client.create_campaign("x")
     assert sent["stop_for_company"] is True
+
+
+# ── rejecting a cold email passes over the whole company ──
+
+
+@pytest.mark.asyncio
+async def test_rejecting_a_cold_email_rejects_the_rest_waiting_for_that_company(state):
+    acme, other = await _company(state), await _company(state, "other.com")
+    ann = await _person(state, "ann@acme.com", acme)
+    bob = await _person(state, "bob@acme.com", acme)
+    cat = await _person(state, "cat@other.com", other)
+    first = await _queued(state, ann, "ann@acme.com", status="pending_review", step=1)
+    follow_up = await _queued(state, ann, "ann@acme.com", status="pending_review", step=2)
+    colleague = await _queued(state, bob, "bob@acme.com", step=1)
+    answer = await _queued(state, bob, "bob@acme.com", kind="reply", step=3)
+    elsewhere = await _queued(state, cat, "cat@other.com", status="pending_review", step=1)
+    await state.update_outbox_item(follow_up, status="sent")  # already out: never relabelled
+
+    assert await state.reject_outbox_item(first, whole_company=True) == 2
+    assert (await _status(state, first))[0] == "rejected"
+    assert (await _status(state, colleague))[0] == "rejected"
+    assert (await _status(state, follow_up))[0] == "sent"
+    assert (await _status(state, answer))[0] == "approved"     # a reply Bob is owed
+    assert (await _status(state, elsewhere))[0] == "pending_review"
+
+
+@pytest.mark.asyncio
+async def test_rejecting_one_email_alone_or_a_reply_touches_nothing_else(state):
+    acme = await _company(state)
+    ann = await _person(state, "ann@acme.com", acme)
+    bob = await _person(state, "bob@acme.com", acme)
+    cold = await _queued(state, ann, "ann@acme.com", status="pending_review", step=1)
+    colleague = await _queued(state, bob, "bob@acme.com", step=1)
+    answer = await _queued(state, ann, "ann@acme.com", kind="reply", step=4)
+
+    assert await state.reject_outbox_item(answer, whole_company=True) == 1
+    assert await state.reject_outbox_item(cold) == 1
+    assert (await _status(state, colleague))[0] == "approved"
+
+
+@pytest.mark.asyncio
+async def test_rejecting_mail_already_sent_rejects_nothing_at_the_company(state):
+    acme = await _company(state)
+    ann = await _person(state, "ann@acme.com", acme)
+    bob = await _person(state, "bob@acme.com", acme)
+    sent = await _queued(state, ann, "ann@acme.com", step=1)
+    await state.update_outbox_item(sent, status="sent")
+    colleague = await _queued(state, bob, "bob@acme.com", step=1)
+    assert await state.reject_outbox_item(sent, whole_company=True) == 0
+    assert (await _status(state, colleague))[0] == "approved"

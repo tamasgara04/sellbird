@@ -2474,6 +2474,15 @@ async function outboxAct(id, action) {
   const row = document.querySelector('#outbox-desk .draft[data-id="' + CSS.escape(id) + '"]');
   showToast(action === 'approve' ? 'Approved. It sends on schedule.' : 'Skipped. This email won\'t go out.', 'success');
   _desk.total = Math.max(_desk.items.length, (_desk.total || 0) - 1);
+  const also = data.also_rejected || 0;
+  if (also) {
+    // Skipping a cold email skips the rest waiting for that company too.
+    showToast('Skipped, with ' + also + ' other email' + (also === 1 ? '' : 's') +
+              ' waiting for that company. None of them will go out.', 'success');
+    _desk.open = null;
+    loadOutbox();
+    return;
+  }
   outboxCounts(_desk.total);
   if (next) openDraft(next.id);
   if (row) {

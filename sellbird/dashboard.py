@@ -3145,9 +3145,11 @@ async def outbox_reject(item_id: str):
     try:
         state = _state()
         await state.init_db()
-        if not await state.reject_outbox_item(item_id):
+        rejected = await state.reject_outbox_item(item_id, whole_company=True)
+        if not rejected:
             return _refuse("That email is already sending or sent, so it can't be rejected.")
-        return {"success": True}
+        # Besides this one: the other cold emails waiting for that company.
+        return {"success": True, "also_rejected": rejected - 1}
     except Exception as e:
         return JSONResponse({"success": False, "message": str(e)}, status_code=500)
 

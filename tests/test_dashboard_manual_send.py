@@ -374,3 +374,12 @@ def test_mail_approved_while_marking_is_refused_and_the_marker_removed(client, e
     with sqlite3.connect(env["db"]) as db:
         assert db.execute("SELECT 1 FROM settings WHERE key = 'manual_send:p1'").fetchone() is None
     assert _status(env, "prospects", "p1") == "queued"
+
+
+def test_skipping_a_cold_email_skips_the_rest_waiting_for_that_person(client, env):
+    _prospect(env, "p1", "a@acme.test", status="contacted")
+    _outbox(env, "o1", "p1", "pending_review")
+    _outbox(env, "o2", "p1", "pending_review", step=2)
+    res = client.post("/api/outbox/o1/reject")
+    assert res.status_code == 200 and res.json()["also_rejected"] == 1
+    assert _status(env, "outbox", "o2") == "rejected"

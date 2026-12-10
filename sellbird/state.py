@@ -2187,21 +2187,41 @@ class StateManager:
             await db.commit()
             return len(rows)
 
-    async def reject_outbox_item(self, item_id: str) -> int:
+    async def reject_outbox_item(self, item_id: str, whole_company: bool = False) -> int:
         """Reject an item still waiting to go out. Mail already on its way
-        or sent is never relabelled. Returns rows changed (0/1)."""
+        or sent is never relabelled. Returns rows changed.
+
+        With ``whole_company``, rejecting a cold (sequence) email also
+        rejects every other sequence email still waiting for that person
+        and their colleagues: the company is passed over. Replies owed to
+        anyone there are never touched, and rejecting a reply rejects only
+        that reply."""
+        now = _utcnow().isoformat()
+        # A note that the check will try it again no longer applies.
+        reject = ("UPDATE outbox SET status = 'rejected', updated_at = ?, "
+                  "error = CASE WHEN substr(COALESCE(error, ''), 1, ?) = ? "
+                  "OR substr(COALESCE(error, ''), 1, ?) = ? THEN '' ELSE error END "
+                  "WHERE status IN ('pending_review', 'approved') AND ")
+        args = (now, len(RECHECK_PREFIX), RECHECK_PREFIX,
+                len(UNKNOWN_HOLD_PREFIX), UNKNOWN_HOLD_PREFIX)
         async with self._connect() as db:
-            # A note that the check will try it again no longer applies.
-            cursor = await db.execute(
-                "UPDATE outbox SET status = 'rejected', updated_at = ?, "
-                "error = CASE WHEN substr(COALESCE(error, ''), 1, ?) = ? "
-                "OR substr(COALESCE(error, ''), 1, ?) = ? THEN '' ELSE error END "
-                "WHERE id = ? AND status IN ('pending_review', 'approved')",
-                (_utcnow().isoformat(), len(RECHECK_PREFIX), RECHECK_PREFIX,
-                 len(UNKNOWN_HOLD_PREFIX), UNKNOWN_HOLD_PREFIX, item_id),
-            )
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT kind, prospect_id FROM outbox WHERE id = ?", (item_id,)
+            ) as cursor:
+                item = await cursor.fetchone()
+            cursor = await db.execute(reject + "id = ?", (*args, item_id))
+            changed = cursor.rowcount
+            if changed and whole_company and item["kind"] == "sequence" and item["prospect_id"]:
+                cursor = await db.execute(
+                    reject + "kind = 'sequence' AND (prospect_id = ? OR prospect_id IN "
+                    "(SELECT c.id FROM prospects c, prospects p "
+                    f"WHERE p.id = ? AND {_colleagues('p', 'c')}))",
+                    (*args, item["prospect_id"], item["prospect_id"]),
+                )
+                changed += cursor.rowcount
             await db.commit()
-            return cursor.rowcount
+            return changed
 
     async def approve_outbox(self, item_id: str | None = None) -> int:
         """Approve one pending item, or ALL pending when item_id is None.

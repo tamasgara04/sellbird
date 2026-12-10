@@ -553,8 +553,13 @@ def cmd_outbox(args):
             print(f"\n  {'Approved.' if n else 'No pending item with that id.'}\n")
             return
         if args.reject:
-            n = await state.reject_outbox_item(args.reject)
-            print(f"\n  {'Rejected.' if n else 'Nothing waiting to send with that id (already sending or sent?).'}\n")
+            n = await state.reject_outbox_item(args.reject, whole_company=True)
+            if not n:
+                print("\n  Nothing waiting to send with that id (already sending or sent?).\n")
+            elif n == 1:
+                print("\n  Rejected.\n")
+            else:
+                print(f"\n  Rejected, with the {n - 1} other email(s) waiting for that company.\n")
             return
 
         paused = await state.get_setting("sending_paused")
